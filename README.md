@@ -101,20 +101,34 @@ result.verdict  # "pass" | "caution" | "hold"
 
 Sanity-checks a causal claim before an agent acts on it.
 
-| Argument | Description |
-|---|---|
-| `cause`, `effect` | Required. Column names for the claim. |
-| `csv`, `data` or `dataset_id` | Dataset as CSV text, a list of row objects, or the `dataset_id` of a previously uploaded file (see [Large datasets](#large-datasets)). Exactly one. |
-| `known_confounders` | Optional. Columns to adjust for; otherwise discovered automatically. |
-| `context` | Optional business context, e.g. "Q3 promo evaluation". |
-| `units`, `step` | Display-only unit hints; a treatment step to restate the effect in business terms. |
-| `time_col`, `adstock`, `se` | Time-series handling: row ordering, carryover effects, standard-error flavor. |
-| `test_design` | `true` or options. Also returns how long a spend-cut test needs to run. |
-| `cate` | Optional. List of columns to stratify by; also returns subgroup effects. Off by default. |
-| `sensitivity` | Optional. `true` also returns sensitivity checks on the estimate. Off by default. |
-| `seed` | Optional integer (default 42). Fixes every random draw; the seeds used are returned in `stamp`. |
-| `config` | Optional object choosing `rule` or `llm` per step: `cleaning`, `discovery`, `estimator`, `summary`. See [Engine config](#engine-config). |
-| `estimator` | Optional. Omit or `auto` (default): defers to `config.estimator`, which defaults to `rule` (deterministic choice). Or force one of `ols_adjusted`, `aipw`, `ipw`, `psm`, `dml_forest`. See [Estimator choice and DAG](#estimator-choice-and-dag). |
+Provide exactly one of `csv`, `data` or `dataset_id`.
+
+| Argument | Type | Required / default | Description |
+|---|---|---|---|
+| `cause` | string | required | Name of the treatment column the claim says drives the outcome (e.g. `ad_spend`). Must exist in the dataset. |
+| `effect` | string | required | Name of the outcome column (e.g. `conversion_value`). Must exist in the dataset. |
+| `csv` | string | null | Dataset as UTF-8 CSV text with a header row. For about 200 rows or fewer; above that use `dataset_id`. |
+| `data` | array of objects | null | Dataset as row objects keyed by column name (alternative to `csv`). |
+| `dataset_id` | string | null | ID returned by `guardian_request_upload` after you upload the CSV. Use for more than about 200 rows. Usable only by the same API key and only once: deleted when reviewed, even if the review fails, and expires after 30 minutes. See [Large datasets](#large-datasets). |
+| `known_confounders` | array of string | null | Columns that affect both cause and effect (e.g. seasonality, brand-query share). Always adjusted for, in addition to any confounders discovered automatically. Each must exist. The name is `known_confounders`, not `confounders`. Never list downstream columns such as `roas`, `clicks` or `conversions`. |
+| `context` | string | null | Free-text note about the decision (e.g. "Q3 promo evaluation"). Accepted but currently not used in the analysis or interpretation; it never changes a number. |
+| `units` | object (column -> unit) | null | Display-only unit labels, e.g. `{"ad_spend": "USD"}`. Changes labels only, never a number. |
+| `step` | number | null | The proposed change in the cause (e.g. 500 for +$500 a period). Restates the effect at that size and adds `scaled_effect` and `business` (e.g. cost per incremental outcome). Omit to skip both. |
+| `time_col` | string | null | Date or period column. Rows are sorted by it; enables autocorrelation-robust standard errors (`se` auto/HAC) and sets the cadence for `test_design`. Must exist. |
+| `adstock` | object `{time_col, decay?, grid?}` | null | Opt-in carryover transform for a lagged cause such as ad spend. `time_col` is required. `decay` is a fixed value in [0, 1); omit to grid-search by AIC over `grid`. Returns `adstock`. |
+| `se` | `nonrobust` \| `HC1` \| `HAC` \| `auto` | `auto` | Standard-error type. `auto` checks for autocorrelation and picks for you when `time_col` is given. `HAC` requires `time_col`. |
+| `test_design` | bool or object `{cut_fraction=0.5, detectable_multiplier=1.2, alpha=0.05, power=0.8}` | `false` | `true` or an options object also returns `test_design`: how many periods a spend-cut test needs to confirm the effect. Deterministic. |
+| `estimator` | `auto` \| `ols_adjusted` \| `aipw` \| `ipw` \| `psm` \| `dml_forest` | null (= `auto`) | `auto` or omitted follows `config.estimator` (default `rule`, a deterministic choice). A named estimator forces that method and overrides config. If not eligible for the data or it fails, Guardian uses the rule choice and reports why in `estimator.fallback_reason`. To let the LLM choose, set `config.estimator="llm"`; `"llm"` and `"rule"` are NOT accepted here. See [Estimator choice and DAG](#estimator-choice-and-dag). |
+| `config` | object `{cleaning, discovery, estimator, summary}`, each `rule` \| `llm` | defaults `llm` / `llm` / `rule` / `rule` | Chooses, per step, a fixed rule or LLM help. A partial object is merged over defaults; unknown keys or values are rejected. An `llm` step falls back to `rule` if no LLM is available (`engine_steps` reports it). Only `cleaning`, `discovery` and `estimator` set to `llm` can change a number; set them to `rule` for strict reproducibility. See [Engine config](#engine-config). |
+| `seed` | integer 0..4294967295 | null (= 42) | Base random seed for every seeded step. Seeds used come back in `stamp.seeds`. |
+| `cate` | array of string | null | Opt-in. Columns to split by for subgroup effects, returned in `cate`. Checked against the dataset. |
+| `sensitivity` | bool | `false` | Opt-in. `true` also runs sensitivity checks (E-value, CI fragility), returned in `sensitivity`. |
+
+**Local stdio only** (the tool is still named `guardian_review`):
+
+| Argument | Type | Required / default | Description |
+|---|---|---|---|
+| `csv_path` | string | null | Path to a local `.csv`/`.tsv`/`.txt` file of at most 10 MB, read as UTF-8 on your machine so rows are never pasted into the conversation. Use exactly one of `csv_path`, `csv`, `data` or `dataset_id`. Not available on the hosted endpoint; hosted uploads aren't visible to stdio; `guardian_request_upload` is not offered on stdio. |
 
 The result includes a text summary (verdict, recommended action, effect versus
 correlation, interpretation) and the full structured response. Bad input (including an
@@ -194,6 +208,8 @@ Every result includes these fields:
 ## Tool: `guardian_request_upload`
 
 Returns a one-time upload link for a dataset too large to pass inline.
+
+Arguments: none. It uses no review quota.
 
 | Result field | Description |
 |---|---|
